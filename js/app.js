@@ -89,6 +89,12 @@ function todayISO() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+function yesterdayISO() {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  return ymd(d);
+}
+
 function currentPeriod() {
   const d = new Date();
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
@@ -524,7 +530,8 @@ function applyPayRulesToAttendance(data) {
         rec.shift === "break" ? breakTimes(emp).in : SHIFTS[rec.shift]?.lateAfter || SHIFTS[rec.shift]?.in || "10:00";
       rec.status = rec.clockIn > limit ? "late" : "present";
     }
-    rec.overtimeHours = overtimeHours(rec);
+    rec.otAdjust = otAdjustHours(rec);
+    rec.overtimeHours = billedOvertimeHours(rec);
   }
   data.payRulesV22 = true;
   return data;
@@ -804,7 +811,7 @@ function spanMinutes(start, end) {
   if (a == null || b0 == null) return 0;
   if (b0 > a) return b0 - a;
   const wrapped = b0 + 24 * 60 - a;
-  if (wrapped > 12 * 60) return 0;
+  if (wrapped > 18 * 60) return 0;
   return wrapped;
 }
 
@@ -847,6 +854,31 @@ function overtimeHours(record) {
   return Math.max(0, Math.round((otWorkedHours(record) - SHIFT_HOURS) * 10) / 10);
 }
 
+function otAdjustHours(record) {
+  const n = Number(record?.otAdjust);
+  return Number.isFinite(n) ? Math.round(n * 10) / 10 : 0;
+}
+
+function billedOvertimeHours(record) {
+  return Math.max(0, Math.round((overtimeHours(record) + otAdjustHours(record)) * 10) / 10);
+}
+
+function isAfterMidnightPunch(time = nowTime()) {
+  const mins = timeToMinutes(time);
+  return mins != null && mins < 6 * 60;
+}
+
+function recordNeedsClockOut(rec) {
+  if (!rec) return false;
+  if (rec.shift === "break") {
+    if (rec.clockIn && !rec.clockOut) return true;
+    if (rec.clockIn3 && !rec.clockOut3) return true;
+    if (rec.clockIn2 && !rec.clockOut2) return true;
+    return false;
+  }
+  return Boolean(rec.clockIn && !rec.clockOut);
+}
+
 function canRotateShift(emp, rec) {
   const assigned = emp?.defaultShift || rec?.shift;
   return assigned === "morning" || assigned === "afternoon";
@@ -873,7 +905,8 @@ function applyWorkRules(rec, opts = {}) {
   } else if (!["leave", "off", "absent"].includes(rec.status)) {
     rec.status = deriveStatus(rec.shift, rec.clockIn, rec.status || "present", rec.employeeId);
   }
-  rec.overtimeHours = overtimeHours(rec);
+  rec.otAdjust = otAdjustHours(rec);
+  rec.overtimeHours = billedOvertimeHours(rec);
   return rec;
 }
 
@@ -928,7 +961,9 @@ function computePayroll(emp, period) {
   const weeklyOff = rows.filter((r) => r.status === "off").length;
   const paid = present + leave + weeklyOff;
   const payableDays = Math.max(0, onRollDays - absent);
-  const otHours = rows.reduce((s, r) => s + overtimeHours(r), 0);
+  const autoOtHours = rows.reduce((s, r) => s + overtimeHours(r), 0);
+  const otAdjustTotal = rows.reduce((s, r) => s + otAdjustHours(r), 0);
+  const otHours = rows.reduce((s, r) => s + billedOvertimeHours(r), 0);
   const eveningRows = rows.filter((r) => r.shift === "evening" && ["present", "late"].includes(r.status));
   const eveningHours = eveningRows.reduce((s, r) => s + workedHours(r), 0);
   const daily = monthDays ? emp.baseSalary / monthDays : 0;
@@ -966,6 +1001,8 @@ function computePayroll(emp, period) {
     weeklyOffWorkPay,
     shortHours,
     shortPay,
+    autoOtHours,
+    otAdjustHours: otAdjustTotal,
     overtimeHours: otHours,
     eveningHours,
     basicPay,
@@ -1422,7 +1459,7 @@ function renderEmployeeDetail(id) {
                       (r) => `<tr>
                         <td>${esc(r.date)}</td><td>${esc(SHIFTS[r.shift]?.label || r.shift)}</td>
                         <td>${esc(formatTimes(r))}</td>
-                        <td>${formatHours(overtimeHours(r))}</td><td>${badge(r.status)}</td>
+                        <td>${formatHours(billedOvertimeHours(r))}</td><td>${badge(r.status)}</td>
                         <td><button class="btn small ghost" data-action="edit-attendance" data-id="${esc(r.id)}">Edit</button></td>
                       </tr>`
                     )
@@ -1452,6 +1489,7 @@ function getOrCreateAttendance(employeeId, date) {
       clockIn3: "",
       clockOut3: "",
       overtimeHours: 0,
+      otAdjust: 0,
       note: "",
     };
     state.attendance.push(rec);
@@ -1482,6 +1520,7 @@ function saveAttendance(data, existingId) {
       clockOut3: data.clockOut3 || "",
       note: data.note || "",
       status: data.status || "present",
+      otAdjust: Number(data.otAdjust) || 0,
     }),
     existingId
   );
@@ -1537,6 +1576,7 @@ function attendanceToolbar(people) {
         <option value="all" ${ui.attPerson === "all" ? "selected" : ""}>All staff</option>
         ${people.map((e) => `<option value="${esc(e.id)}" ${ui.attPerson === e.id ? "selected" : ""}>${esc(e.name)}</option>`).join("")}
       </select>
+      <button class="btn ghost" type="button" data-action="adjust-ot">Adjust OT</button>
     </div>`;
 }
 
@@ -1573,7 +1613,7 @@ function renderMonthAttendance(people) {
                     const present = recs.filter((r) => r.status === "present").length;
                     const late = recs.filter((r) => r.status === "late").length;
                     const absent = recs.filter((r) => r.status === "absent").length;
-                    const ot = recs.reduce((s, r) => s + overtimeHours(r), 0);
+                    const ot = recs.reduce((s, r) => s + billedOvertimeHours(r), 0);
                     return `<tr>
                       <td class="sticky-name">${esc(emp.name)}<div class="muted">${esc(emp.code)}</div></td>
                       ${days
@@ -1582,7 +1622,7 @@ function renderMonthAttendance(people) {
                           const rec = recs.find((a) => a.date === date);
                           if (rec) {
                             return `<td class="cal ${esc(rec.status)}">
-                              <button type="button" class="cal-cell ${esc(rec.status)}" data-action="edit-attendance" data-id="${esc(rec.id)}" title="${esc(emp.name)} · ${esc(date)} · ${esc(rec.status)}${overtimeHours(rec) ? ` · OT ${formatHours(overtimeHours(rec))}` : ""}">${statusMark(rec.status)}</button>
+                              <button type="button" class="cal-cell ${esc(rec.status)}" data-action="edit-attendance" data-id="${esc(rec.id)}" title="${esc(emp.name)} · ${esc(date)} · ${esc(rec.status)}${billedOvertimeHours(rec) ? ` · OT ${formatHours(billedOvertimeHours(rec))}` : ""}">${statusMark(rec.status)}</button>
                             </td>`;
                           }
                           return `<td class="cal">
@@ -1624,7 +1664,7 @@ function renderDayAttendance(people) {
                   <td>${esc(rec ? SHIFTS[rec.shift]?.label || rec.shift : "—")}</td>
                   <td>${esc(formatTimes(rec))}</td>
                   <td>${rec ? formatHours(workedHours(rec)) : "—"}</td>
-                  <td>${rec ? formatHours(overtimeHours(rec)) : "—"}</td>
+                  <td>${rec ? formatHours(billedOvertimeHours(rec)) : "—"}</td>
                   <td>${rec ? badge(rec.status) : `<span class="badge">not marked</span>`}</td>
                   <td>
                     <div class="row-actions">
@@ -1707,8 +1747,12 @@ function attendanceForm(rec, preset = {}) {
         <label class="field"><span>Call-in OT out</span><input name="clockOut3" type="time" value="${esc(rec?.clockOut3 || "")}"></label>
         <label class="field"><span>Second in</span><input name="clockIn2" type="time" value="${esc(rec?.clockIn2 || (shift === "break" ? breakTimes(emp).in2 : "") || "")}"></label>
         <label class="field"><span>Second out</span><input name="clockOut2" type="time" value="${esc(rec?.clockOut2 || (shift === "break" ? breakTimes(emp).out2 : "") || "")}"></label>
+        <label class="field"><span>Auto OT</span><input value="${esc(formatHours(overtimeHours(rec || {})))}" disabled></label>
+        <label class="field"><span>Owner OT adjust (hours)</span><input name="otAdjust" type="number" step="0.1" value="${esc(otAdjustHours(rec || {}))}"></label>
+        <label class="field"><span>Payable OT</span><input value="${esc(formatHours(billedOvertimeHours(rec || {})))}" disabled></label>
         <label class="field wide"><span>Note</span><input name="note" value="${esc(rec?.note || "")}"></label>
       </div>
+      <p class="hint">Payable OT = hours over 9 until 11:30 PM, plus owner adjust. Use a minus to remove OT hours.</p>
       <div class="dialog-actions">
         ${rec ? `<button type="button" class="btn ghost" data-action="delete-attendance" data-id="${esc(rec.id)}">Delete</button>` : ""}
         <button type="button" class="btn ghost" data-action="close-modal">Cancel</button>
@@ -2037,6 +2081,29 @@ function downloadBankCreditSheet(paymentDate, period = ui.payPeriod) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+function openAdjustOtModal() {
+  if (!isOwner()) return;
+  const people = payrollStaff();
+  openModal(`
+    <h2>Adjust overtime</h2>
+    <p class="lede">Add hours to pay extra OT, or enter a minus to remove OT. Payable OT for that day becomes automatic OT (over 9 hours until 11:30 PM) plus this adjust.</p>
+    <form data-form="adjust-ot">
+      <div class="form-grid">
+        <label class="field"><span>Staff</span>
+          <select name="employeeId" required>
+            ${people.map((e) => `<option value="${esc(e.id)}">${esc(e.name)} · ${esc(e.code)}</option>`).join("")}
+          </select>
+        </label>
+        <label class="field"><span>Date</span><input name="date" type="date" value="${esc(ui.attDate || todayISO())}" required></label>
+        <label class="field"><span>OT hours (+ add / − remove)</span><input name="hours" type="number" step="0.1" required></label>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn ghost" data-action="close-modal">Cancel</button>
+        <button class="btn" type="submit">Update OT</button>
+      </div>
+    </form>`);
+}
+
 function openBankCreditModal() {
   if (!isOwner()) return;
   const missingAcc = payrollStaff().filter((e) => !String(e.bankAccount || "").trim()).length;
@@ -2083,7 +2150,10 @@ function renderPayroll() {
         <h1>Payroll</h1>
         <p class="lede">Owner-only. Amounts in INR. Basic is the monthly salary on the employee file. A day under 9 hours is paid pro rata by the hour. Up to 4 weekly offs a month are paid, including 4 days in a row. Unused weekly offs are paid extra (that day’s base pay). Any further leave that month is unpaid. Hours over 9 until 11:30 PM are OT.</p>
       </div>
-      <button class="btn" data-action="bank-credit">Bank credit Excel</button>
+      <div class="row-actions">
+        <button class="btn ghost" data-action="adjust-ot">Adjust OT</button>
+        <button class="btn" data-action="bank-credit">Bank credit Excel</button>
+      </div>
     </div>
     ${
       people.some((e) => !Number(e.baseSalary))
@@ -2099,6 +2169,7 @@ function renderPayroll() {
     <section class="panel">
       <div class="toolbar">
         <input type="month" data-bind="payPeriod" value="${esc(ui.payPeriod)}" />
+        <button class="btn ghost" type="button" data-action="adjust-ot">Adjust OT</button>
         <button class="btn ghost" type="button" data-action="bank-credit">Download bank sheet</button>
       </div>
       <div class="table-wrap">
@@ -2158,7 +2229,9 @@ function renderPayslip(id) {
         <div><span>Unused weekly offs paid extra (${pay.unusedWeeklyOffs} × ${formatInr(pay.dailyRate)})</span><strong>${formatInr(pay.weeklyOffWorkPay)}</strong></div>
         <div><span>Basic salary</span><strong>${formatInr(pay.basicPay + pay.shortPay)}</strong></div>
         <div><span>Short hours (under 9) ${formatHours(pay.shortHours)} × hourly</span><strong>− ${formatInr(pay.shortPay)}</strong></div>
-        <div><span>Overtime (hours over 9, until 11:30 PM) ${formatHours(pay.overtimeHours)} × 150%</span><strong>${formatInr(pay.overtimePay)}</strong></div>
+        <div><span>Automatic OT (over 9, until 11:30 PM)</span><strong>${formatHours(pay.autoOtHours)}</strong></div>
+        <div><span>Owner OT adjust</span><strong>${formatHours(pay.otAdjustHours)}</strong></div>
+        <div><span>Payable OT ${formatHours(pay.overtimeHours)} × 150%</span><strong>${formatInr(pay.overtimePay)}</strong></div>
         <div><span>Evening premium ${formatHours(pay.eveningHours)} × 30%</span><strong>${formatInr(pay.eveningPay)}</strong></div>
         <div><span>Meal allowance</span><strong>${formatInr(pay.meal)}</strong></div>
         <div><span>Evening allowance</span><strong>${formatInr(pay.eveningAllow)}</strong></div>
@@ -2302,7 +2375,7 @@ function renderMyDay() {
       <article class="kpi"><span>Today</span><strong>${rec ? badge(rec.status) : `<span class="badge">not marked</span>`}</strong></article>
       <article class="kpi"><span>In / out</span><strong>${esc(formatTimes(rec))}</strong></article>
       <article class="kpi"><span>Hours today</span><strong>${rec ? formatHours(workedHours(rec)) : formatHours(0)}</strong></article>
-      <article class="kpi"><span>OT today</span><strong>${rec ? formatHours(overtimeHours(rec)) : formatHours(0)}</strong></article>
+      <article class="kpi"><span>OT today</span><strong>${rec ? formatHours(billedOvertimeHours(rec)) : formatHours(0)}</strong></article>
       <article class="kpi"><span>Est. net · ${esc(ui.payPeriod)}</span><strong>${pending ? "—" : formatInr(pay.net)}</strong></article>
     </section>
     <div class="grid-2">
@@ -2357,7 +2430,7 @@ function renderMyAttendance() {
                         <td>${esc(SHIFTS[r.shift]?.label || r.shift)}</td>
                         <td>${esc(formatTimes(r))}</td>
                         <td>${formatHours(workedHours(r))}</td>
-                        <td>${formatHours(overtimeHours(r))}</td>
+                        <td>${formatHours(billedOvertimeHours(r))}</td>
                         <td>${badge(r.status)}</td>
                       </tr>`
                     )
@@ -2695,13 +2768,26 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (action === "clock-in" || action === "clock-out") {
-    let rec = id ? state.attendance.find((a) => a.id === id) : null;
-    if (!rec && target.dataset.employeeId) rec = getOrCreateAttendance(target.dataset.employeeId, todayISO());
-    if (!rec || !canTouchAttendance(rec)) return;
+    const employeeId = target.dataset.employeeId;
     const t = nowTime();
+    let rec = id ? state.attendance.find((a) => a.id === id) : null;
+    if (action === "clock-out" && isAfterMidnightPunch(t)) {
+      const yrec = state.attendance.find(
+        (a) => a.employeeId === (rec?.employeeId || employeeId) && a.date === yesterdayISO()
+      );
+      if (recordNeedsClockOut(yrec) && (!rec || !recordNeedsClockOut(rec))) rec = yrec;
+    }
+    if (!rec && employeeId) rec = getOrCreateAttendance(employeeId, todayISO());
+    if (!rec || !canTouchAttendance(rec)) return;
     if (rec.shift === "break") {
       const times = breakTimes(employeeById(rec.employeeId));
-      const session = target.dataset.session || (t >= times.in2 ? "2" : t >= times.out ? "3" : "1");
+      let session = target.dataset.session;
+      if (action === "clock-out") {
+        if (rec.clockIn && !rec.clockOut) session = "1";
+        else if (rec.clockIn3 && !rec.clockOut3) session = "3";
+        else if (rec.clockIn2 && !rec.clockOut2) session = "2";
+      }
+      session = session || (t >= times.in2 ? "2" : t >= times.out ? "3" : "1");
       if (session === "2") {
         if (action === "clock-in") rec.clockIn2 = t;
         else rec.clockOut2 = t;
@@ -2745,6 +2831,11 @@ document.addEventListener("click", (event) => {
       })
       .catch((err) => showSaveNotice(err.message || "Could not remove attendance."));
     render();
+    return;
+  }
+  if (action === "adjust-ot") {
+    if (!isOwner()) return;
+    openAdjustOtModal();
     return;
   }
   if (action === "bank-credit") {
@@ -2891,6 +2982,23 @@ document.addEventListener("submit", (event) => {
     });
     persist();
     renderPayslip(employeeId);
+    return;
+  }
+
+  if (kind === "adjust-ot") {
+    if (!isOwner()) return;
+    const hours = Number(data.hours);
+    if (!Number.isFinite(hours) || hours === 0) {
+      openModal(`<p class="error">Enter OT hours to add, or a minus to remove.</p><div class="dialog-actions"><button class="btn" data-action="close-modal">OK</button></div>`);
+      return;
+    }
+    const rec = getOrCreateAttendance(data.employeeId, data.date);
+    rec.otAdjust = Math.round((otAdjustHours(rec) + hours) * 10) / 10;
+    applyWorkRules(rec);
+    persist();
+    closeModal();
+    showSaveNotice(`OT updated. Payable now ${formatHours(billedOvertimeHours(rec))}.`, false);
+    render();
     return;
   }
 
