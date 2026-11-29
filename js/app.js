@@ -2,6 +2,7 @@ const STORAGE_KEY = "toc-hr-v3";
 const SESSION_KEY = "toc-hr-session";
 const STANDARD_HOURS = 9;
 const SHIFT_HOURS = 9;
+const OT_RATE = 1;
 const OT_CUTOFF = "23:30";
 const WEEKLY_OFFS_PER_MONTH = 4;
 const LEAVE_BLOCKED_WEEKDAYS = [0, 5, 6];
@@ -973,7 +974,7 @@ function computePayroll(emp, period) {
   }, 0);
   const shortPay = shortHours * hourly;
   const basicPay = Math.max(0, (monthDays ? emp.baseSalary * (payableDays / monthDays) : 0) - shortPay);
-  const overtimePay = otHours * hourly * 1.5;
+  const overtimePay = otHours * hourly * OT_RATE;
   const eveningPay = eveningHours * hourly * 0.3;
   const meal = monthDays ? emp.mealAllowance * (present / monthDays) : 0;
   const eveningAllow = monthDays ? emp.nightAllowance * (eveningRows.length / monthDays) : 0;
@@ -1420,7 +1421,7 @@ function renderEmployeeDetail(id) {
         <div class="line-list">
           <div><span>Monthly base (as set)</span><strong>${formatInr(pay.monthlyBase)}</strong></div>
           <div><span>Basic salary</span><strong>${formatInr(pay.basicPay)}</strong></div>
-          <div><span>Overtime 150%</span><strong>${formatInr(pay.overtimePay)}</strong></div>
+          <div><span>Overtime (same hourly rate)</span><strong>${formatInr(pay.overtimePay)}</strong></div>
           <div><span>Evening premium 30%</span><strong>${formatInr(pay.eveningPay)}</strong></div>
           <div><span>Meal + evening allow.</span><strong>${formatInr(pay.meal + pay.eveningAllow)}</strong></div>
         </div>
@@ -2226,7 +2227,7 @@ function renderPayslip(id) {
         <div><span>Short hours (under 9) ${formatHours(pay.shortHours)} × hourly</span><strong>− ${formatInr(pay.shortPay)}</strong></div>
         <div><span>Automatic OT (over 9, until 11:30 PM)</span><strong>${formatHours(pay.autoOtHours)}</strong></div>
         <div><span>Owner OT adjust</span><strong>${formatHours(pay.otAdjustHours)}</strong></div>
-        <div><span>Payable OT ${formatHours(pay.overtimeHours)} × 150%</span><strong>${formatInr(pay.overtimePay)}</strong></div>
+        <div><span>Payable OT ${formatHours(pay.overtimeHours)} × hourly rate</span><strong>${formatInr(pay.overtimePay)}</strong></div>
         <div><span>Evening premium ${formatHours(pay.eveningHours)} × 30%</span><strong>${formatInr(pay.eveningPay)}</strong></div>
         <div><span>Meal allowance</span><strong>${formatInr(pay.meal)}</strong></div>
         <div><span>Evening allowance</span><strong>${formatInr(pay.eveningAllow)}</strong></div>
@@ -2382,7 +2383,7 @@ function renderMyDay() {
         <p class="hint">${
           emp.defaultShift === "break"
             ? `Your break shift: ${formatClock(breakTimes(emp).in)}–${formatClock(breakTimes(emp).out)} then ${formatClock(breakTimes(emp).in2)}–${formatClock(breakTimes(emp).out2)}. Punch First in/out and Second in/out at your real times. Gap is unpaid unless you use Call-in OT. Hours over 9 are OT.`
-            : "Morning and afternoon can rotate. Work 9 hours from 10:00 AM or 2:00 PM. Time beyond 9 hours is OT at 150% until 11:30 PM. Leave needs owner approval."
+            : "Morning and afternoon can rotate. Work 9 hours from 10:00 AM or 2:00 PM. Time beyond 9 hours is OT at the same hourly rate until 11:30 PM. Leave needs owner approval."
         }</p>
       </section>
       <section class="panel">
