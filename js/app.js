@@ -2227,7 +2227,7 @@ function renderPayslip(id) {
         <div><span>Short hours (under 9) ${formatHours(pay.shortHours)} × hourly</span><strong>− ${formatInr(pay.shortPay)}</strong></div>
         <div><span>Automatic OT (over 9, until 11:30 PM)</span><strong>${formatHours(pay.autoOtHours)}</strong></div>
         <div><span>Owner OT adjust</span><strong>${formatHours(pay.otAdjustHours)}</strong></div>
-        <div><span>Payable OT ${formatHours(pay.overtimeHours)} × hourly rate</span><strong>${formatInr(pay.overtimePay)}</strong></div>
+        <div><span>Payable OT ${formatHours(pay.overtimeHours)}</span><strong>${formatInr(pay.overtimePay)}</strong></div>
         <div><span>Evening premium ${formatHours(pay.eveningHours)} × 30%</span><strong>${formatInr(pay.eveningPay)}</strong></div>
         <div><span>Meal allowance</span><strong>${formatInr(pay.meal)}</strong></div>
         <div><span>Evening allowance</span><strong>${formatInr(pay.eveningAllow)}</strong></div>
