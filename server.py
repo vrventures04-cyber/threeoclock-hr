@@ -109,6 +109,29 @@ def gist_save(store: dict) -> None:
         res.read()
 
 
+def _attendance_count(store: dict) -> int:
+    return len((store.get("state") or {}).get("attendance") or [])
+
+
+def _looks_seeded(store: dict) -> bool:
+    rows = (store.get("state") or {}).get("attendance") or []
+    if not rows:
+        return False
+    seeded = 0
+    for row in rows:
+        rid = str(row.get("id") or "")
+        if rid.startswith("att-kajal-") or rid.startswith("att-emp-"):
+            seeded += 1
+    return seeded >= max(10, int(len(rows) * 0.8))
+
+
+def write_local(store: dict) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = STORE_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(store, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(STORE_PATH)
+
+
 def read_store() -> dict:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     remote = None
@@ -119,6 +142,7 @@ def read_store() -> dict:
     store = None
     if remote and isinstance(remote, dict) and "state" in remote:
         store = remote
+        write_local(store)
     elif STORE_PATH.exists():
         try:
             store = json.loads(STORE_PATH.read_text(encoding="utf-8"))
@@ -126,7 +150,7 @@ def read_store() -> dict:
             store = None
     if not store or not isinstance(store, dict) or "state" not in store:
         store = empty_store()
-        write_store(store)
+        write_local(store)
         return store
     store.setdefault("state", {})
     ensure_owner(store["state"])
@@ -134,10 +158,7 @@ def read_store() -> dict:
 
 
 def write_store(store: dict) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = STORE_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(store, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(STORE_PATH)
+    write_local(store)
     try:
         gist_save(store)
     except Exception:
@@ -389,6 +410,13 @@ class Handler(SimpleHTTPRequestHandler):
                         "state": public_state(store["state"]),
                     },
                 )
+            incoming_store = {"state": incoming}
+            current_n = _attendance_count(store)
+            incoming_n = _attendance_count(incoming_store)
+            if current_n >= 50 and incoming_n < current_n * 0.5:
+                return self._json(409, {"error": "Refusing to replace attendance with a much smaller copy.", "version": current_version, "state": public_state(store["state"])})
+            if not _looks_seeded(store) and _looks_seeded(incoming_store) and current_n >= 50:
+                return self._json(409, {"error": "Refusing to overwrite live attendance with demo seed data.", "version": current_version, "state": public_state(store["state"])})
             passwords = {u.get("id"): u.get("password") for u in store["state"].get("users", [])}
             for user_row in incoming.get("users", []):
                 if not user_row.get("password"):

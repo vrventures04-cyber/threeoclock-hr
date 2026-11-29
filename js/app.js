@@ -382,13 +382,15 @@ function ensureKajal(data) {
     };
     data.employees.push(kajal);
   }
+  if ((data.attendance || []).some((a) => a.employeeId === kajal.id)) {
+    data.kajalSeeded = true;
+    data.version = "bhilai-2";
+    return data;
+  }
   const today = todayISO();
   const start = "2026-10-01";
   const split = "2026-10-18";
   if (today >= start) {
-    data.attendance = data.attendance.filter(
-      (a) => a.employeeId !== kajal.id || a.date < start || a.date > today
-    );
     for (const date of dateRange(start, today)) {
       const afternoon = date <= split;
       const rec = {
@@ -468,13 +470,10 @@ function seedShiftRecord(emp, date, shift, status) {
 }
 
 function seedRange(data, emp, from, shift, weeklyOffs = []) {
+  if ((data.attendance || []).some((a) => a.employeeId === emp.id)) return;
   const today = todayISO();
   if (today < from) return;
-  const end = today;
-  data.attendance = data.attendance.filter(
-    (a) => a.employeeId !== emp.id || a.date < from || a.date > end
-  );
-  for (const date of dateRange(from, end)) {
+  for (const date of dateRange(from, today)) {
     const status = weeklyOffs.includes(date) ? "off" : "present";
     data.attendance.push(seedShiftRecord(emp, date, shift, status));
   }
@@ -568,9 +567,8 @@ function hydrateState(parsed) {
   parsed.users = parsed.users || [];
   parsed.users = parsed.users.filter((u) => u.role === "owner" || parsed.employees.some((e) => e.id === u.employeeId));
   if (!parsed.users.some((u) => u.role === "owner")) parsed.users = [...ownerAccounts(), ...parsed.users];
-  if (!parsed.kajalSeeded) ensureKajal(parsed);
-  if (!parsed.octoberStaffSeeded) ensureOctoberStaff(parsed);
-  reclassifyLeavePool(parsed);
+  parsed.kajalSeeded = true;
+  parsed.octoberStaffSeeded = true;
   applyPayRulesToAttendance(parsed);
   return parsed;
 }
@@ -715,9 +713,6 @@ async function refreshState() {
   state = hydrateState(payload.state || defaultState());
   markAttendanceSynced();
   lastRefreshAt = Date.now();
-  if (!flags.kajalSeeded || !flags.octoberStaffSeeded || !flags.payRulesV22) {
-    await flushPersist();
-  }
   return state;
 }
 
