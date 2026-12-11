@@ -3,7 +3,7 @@ const SESSION_KEY = "toc-hr-session";
 const STANDARD_HOURS = 9;
 const SHIFT_HOURS = 9;
 const OT_RATE = 1;
-const OT_CUTOFF = "23:30";
+const OT_CUTOFF = "23:00";
 const WEEKLY_OFFS_PER_MONTH = 4;
 const LEAVE_BLOCKED_WEEKDAYS = [0, 5, 6];
 const OWNER_PASSWORD = "3oclock";
@@ -1692,8 +1692,8 @@ function renderAttendance() {
         <h1>Attendance</h1>
         <p class="lede">${
           ui.attView === "month"
-            ? `Monthly register · ${esc(periodLabel(ui.attPeriod))}. Morning/afternoon rotate by punch: 10:00 AM start is morning, 2:00 PM start is afternoon. Late after that start. OT is hours over 9, only until 11:30 PM.`
-            : "Daily roster. Morning/afternoon rotate by punch time. Late after 10:00 AM or 2:00 PM for the shift they actually worked. OT after 9 hours, not after 11:30 PM."
+            ? `Monthly register · ${esc(periodLabel(ui.attPeriod))}. Morning/afternoon rotate by punch: 10:00 AM start is morning, 2:00 PM start is afternoon. Late after that start. OT is hours over 9, only until 11:00 PM.`
+            : "Daily roster. Morning/afternoon rotate by punch time. Late after 10:00 AM or 2:00 PM for the shift they actually worked. OT after 9 hours, not after 11:00 PM."
         }</p>
       </div>
       <button class="btn" data-action="add-attendance">Add attendance</button>
@@ -1713,7 +1713,7 @@ function attendanceForm(rec, preset = {}) {
   const spec = SHIFTS[shift];
   return `
     <h2>${rec ? "Edit attendance" : "Add attendance"}</h2>
-    <p class="lede">Punch the times they actually worked. Morning and afternoon can swap: 10:00–19:00 or 14:00–23:00. Break shift is two sessions plus optional call-in OT. Hours over 9 until 11:30 PM are OT; time after 11:30 PM is not OT.</p>
+    <p class="lede">Punch the times they actually worked. Morning and afternoon can swap: 10:00–19:00 or 14:00–23:00. Break shift is two sessions plus optional call-in OT. Hours over 9 until 11:00 PM are OT; time after 11:00 PM is not OT.</p>
     <form data-form="save-attendance" data-id="${esc(rec?.id || "")}">
       <div class="form-grid">
         <label class="field"><span>Staff</span>
@@ -1748,7 +1748,7 @@ function attendanceForm(rec, preset = {}) {
         <label class="field"><span>Payable OT</span><input value="${esc(formatHours(billedOvertimeHours(rec || {})))}" disabled></label>
         <label class="field wide"><span>Note</span><input name="note" value="${esc(rec?.note || "")}"></label>
       </div>
-      <p class="hint">Payable OT = hours over 9 until 11:30 PM, plus owner adjust. Use a minus to remove OT hours.</p>
+      <p class="hint">Payable OT = hours over 9 until 11:00 PM, plus owner adjust. Use a minus to remove OT hours.</p>
       <div class="dialog-actions">
         ${rec ? `<button type="button" class="btn ghost" data-action="delete-attendance" data-id="${esc(rec.id)}">Delete</button>` : ""}
         <button type="button" class="btn ghost" data-action="close-modal">Cancel</button>
@@ -2082,7 +2082,7 @@ function openAdjustOtModal() {
   const people = payrollStaff();
   openModal(`
     <h2>Adjust overtime</h2>
-    <p class="lede">Add hours to pay extra OT, or enter a minus to remove OT. Payable OT for that day becomes automatic OT (over 9 hours until 11:30 PM) plus this adjust.</p>
+    <p class="lede">Add hours to pay extra OT, or enter a minus to remove OT. Payable OT for that day becomes automatic OT (over 9 hours until 11:00 PM) plus this adjust.</p>
     <form data-form="adjust-ot">
       <div class="form-grid">
         <label class="field"><span>Staff</span>
@@ -2144,7 +2144,7 @@ function renderPayroll() {
     <div class="page-head">
       <div>
         <h1>Payroll</h1>
-        <p class="lede">Owner-only. Amounts in INR. Basic is the monthly salary on the employee file. A day under 9 hours is paid pro rata by the hour. Up to 4 weekly offs a month are paid, including 4 days in a row. Unused weekly offs are paid extra (that day’s base pay). Any further leave that month is unpaid. Hours over 9 until 11:30 PM are OT.</p>
+        <p class="lede">Owner-only. Amounts in INR. Basic is the monthly salary on the employee file. A day under 9 hours is paid pro rata by the hour. Up to 4 weekly offs a month are paid, including 4 days in a row. Unused weekly offs are paid extra (that day’s base pay). Any further leave that month is unpaid. Hours over 9 until 11:00 PM are OT.</p>
       </div>
       <div class="row-actions">
         <button class="btn ghost" data-action="adjust-ot">Adjust OT</button>
@@ -2225,7 +2225,7 @@ function renderPayslip(id) {
         <div><span>Unused weekly offs paid extra (${pay.unusedWeeklyOffs} × ${formatInr(pay.dailyRate)})</span><strong>${formatInr(pay.weeklyOffWorkPay)}</strong></div>
         <div><span>Basic salary</span><strong>${formatInr(pay.basicPay + pay.shortPay)}</strong></div>
         <div><span>Short hours (under 9) ${formatHours(pay.shortHours)} × hourly</span><strong>− ${formatInr(pay.shortPay)}</strong></div>
-        <div><span>Automatic OT (over 9, until 11:30 PM)</span><strong>${formatHours(pay.autoOtHours)}</strong></div>
+        <div><span>Automatic OT (over 9, until 11:00 PM)</span><strong>${formatHours(pay.autoOtHours)}</strong></div>
         <div><span>Owner OT adjust</span><strong>${formatHours(pay.otAdjustHours)}</strong></div>
         <div><span>Payable OT ${formatHours(pay.overtimeHours)}</span><strong>${formatInr(pay.overtimePay)}</strong></div>
         <div><span>Evening premium ${formatHours(pay.eveningHours)} × 30%</span><strong>${formatInr(pay.eveningPay)}</strong></div>
@@ -2383,7 +2383,7 @@ function renderMyDay() {
         <p class="hint">${
           emp.defaultShift === "break"
             ? `Your break shift: ${formatClock(breakTimes(emp).in)}–${formatClock(breakTimes(emp).out)} then ${formatClock(breakTimes(emp).in2)}–${formatClock(breakTimes(emp).out2)}. Punch First in/out and Second in/out at your real times. Gap is unpaid unless you use Call-in OT. Hours over 9 are OT.`
-            : "Morning and afternoon can rotate. Work 9 hours from 10:00 AM or 2:00 PM. Time beyond 9 hours is OT at the same hourly rate until 11:30 PM. Leave needs owner approval."
+            : "Morning and afternoon can rotate. Work 9 hours from 10:00 AM or 2:00 PM. Time beyond 9 hours is OT at the same hourly rate until 11:00 PM. Leave needs owner approval."
         }</p>
       </section>
       <section class="panel">
