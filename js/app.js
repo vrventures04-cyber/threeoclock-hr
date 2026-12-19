@@ -4,6 +4,8 @@ const STANDARD_HOURS = 9;
 const SHIFT_HOURS = 9;
 const OT_RATE = 1;
 const OT_CUTOFF = "23:00";
+const BREAK_OT_AFTER = "15:00";
+const BREAK_GAP_END = "19:00";
 const WEEKLY_OFFS_PER_MONTH = 4;
 const LEAVE_BLOCKED_WEEKDAYS = [0, 5, 6];
 const OWNER_PASSWORD = "3oclock";
@@ -352,6 +354,7 @@ function defaultState() {
     advances: [],
     kajalSeeded: false,
     octoberStaffSeeded: false,
+    staffPayslipsOpen: false,
   };
   ensureKajal(data);
   return ensureOctoberStaff(data);
@@ -517,6 +520,7 @@ function normalizeEmployee(emp) {
     session1Out: emp.session1Out || SHIFTS.break.out,
     session2In: emp.session2In || SHIFTS.break.in2,
     session2Out: emp.session2Out || SHIFTS.break.out2,
+    skipOt: Boolean(emp.skipOt) || /diksha/i.test(emp.name || ""),
   };
 }
 
@@ -530,6 +534,7 @@ function applyPayRulesToAttendance(data) {
         rec.shift === "break" ? breakTimes(emp).in : SHIFTS[rec.shift]?.lateAfter || SHIFTS[rec.shift]?.in || "10:00";
       rec.status = rec.clockIn > limit ? "late" : "present";
     }
+    if (employeeSkipsOt(emp)) rec.otAdjust = 0;
     rec.otAdjust = otAdjustHours(rec);
     rec.overtimeHours = billedOvertimeHours(rec);
   }
@@ -570,6 +575,14 @@ function hydrateState(parsed) {
   if (!parsed.users.some((u) => u.role === "owner")) parsed.users = [...ownerAccounts(), ...parsed.users];
   parsed.kajalSeeded = true;
   parsed.octoberStaffSeeded = true;
+  parsed.staffPayslipsOpen = Boolean(parsed.staffPayslipsOpen);
+  state = parsed;
+  const skipIds = new Set((parsed.employees || []).filter((e) => employeeSkipsOt(e)).map((e) => e.id));
+  for (const rec of parsed.attendance || []) {
+    if (!skipIds.has(rec.employeeId)) continue;
+    rec.otAdjust = 0;
+    if (String(rec.date || "").startsWith("2026-12")) rec.overtimeHours = 0;
+  }
   applyPayRulesToAttendance(parsed);
   return parsed;
 }
@@ -688,6 +701,7 @@ function mergeStates(server, local) {
   next.kajalSeeded = Boolean(next.kajalSeeded || mine.kajalSeeded);
   next.octoberStaffSeeded = Boolean(next.octoberStaffSeeded || mine.octoberStaffSeeded);
   next.payRulesV22 = Boolean(next.payRulesV22 || mine.payRulesV22);
+  next.staffPayslipsOpen = Boolean(next.staffPayslipsOpen);
   return next;
 }
 
@@ -819,6 +833,78 @@ function workSegments(record) {
   return segments;
 }
 
+function employeeSkipsOt(emp) {
+  if (!emp) return false;
+  if (emp.skipOt) return true;
+  return /diksha/i.test(emp.name || "");
+}
+
+function recordEmployee(record) {
+  return record?.employeeId && typeof employeeById === "function" ? employeeById(record.employeeId) : null;
+}
+
+function isBreakRecord(record, emp) {
+  return (record?.shift || emp?.defaultShift) === "break";
+}
+
+function hasMiddayBreakOut(record) {
+  const lo = timeToMinutes(BREAK_OT_AFTER);
+  const hi = timeToMinutes(BREAK_GAP_END);
+  if (lo == null || hi == null) return false;
+  for (const t of [record.clockOut, record.clockOut3, record.clockOut2]) {
+    const m = timeToMinutes(t);
+    if (m != null && m >= lo && m <= hi) return true;
+  }
+  return false;
+}
+
+function mergedOtIntervals(record) {
+  const cut = timeToMinutes(OT_CUTOFF);
+  const raw = [];
+  for (const [start, end] of workSegments(record)) {
+    const a = timeToMinutes(start);
+    const b = timeToMinutes(end);
+    if (a == null || b == null || cut == null) continue;
+    let sa;
+    let sb;
+    if (b > a) {
+      if (a >= cut) continue;
+      sa = a;
+      sb = Math.min(b, cut);
+    } else {
+      if (a >= cut) continue;
+      sa = a;
+      sb = cut;
+    }
+    if (sb > sa) raw.push([sa, sb]);
+  }
+  raw.sort((x, y) => x[0] - y[0]);
+  const merged = [];
+  for (const [a, b] of raw) {
+    if (!merged.length || a > merged[merged.length - 1][1]) merged.push([a, b]);
+    else merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], b);
+  }
+  return merged;
+}
+
+function afternoonGapFilled(record) {
+  const from = timeToMinutes(BREAK_OT_AFTER);
+  const to = timeToMinutes(BREAK_GAP_END);
+  if (from == null || to == null) return false;
+  const need = to - from;
+  let covered = 0;
+  for (const [a, b] of mergedOtIntervals(record)) {
+    const lo = Math.max(a, from);
+    const hi = Math.min(b, to);
+    if (hi > lo) covered += hi - lo;
+  }
+  return covered >= need - 15;
+}
+
+function staffPayslipsOpen() {
+  return Boolean(state?.staffPayslipsOpen);
+}
+
 function otSpanMinutes(start, end) {
   const a = timeToMinutes(start);
   const b = timeToMinutes(end);
@@ -847,15 +933,33 @@ function otWorkedHours(record) {
 }
 
 function overtimeHours(record) {
+  const emp = recordEmployee(record);
+  if (employeeSkipsOt(emp)) return 0;
+  if (!record || !["present", "late"].includes(record.status)) return 0;
+  if (isBreakRecord(record, emp) && hasMiddayBreakOut(record) && !afternoonGapFilled(record)) {
+    const three = timeToMinutes(BREAK_OT_AFTER);
+    let mins = 0;
+    for (const [start, end] of workSegments(record)) {
+      const a = timeToMinutes(start);
+      const b = timeToMinutes(end);
+      if (a == null || b == null || three == null || a >= three) continue;
+      const clipped = Math.min(b > a ? b : three, three);
+      if (clipped > a) mins += clipped - a;
+    }
+    return Math.max(0, Math.round((mins / 60 - SHIFT_HOURS) * 10) / 10);
+  }
   return Math.max(0, Math.round((otWorkedHours(record) - SHIFT_HOURS) * 10) / 10);
 }
 
 function otAdjustHours(record) {
+  const emp = recordEmployee(record);
+  if (employeeSkipsOt(emp)) return 0;
   const n = Number(record?.otAdjust);
   return Number.isFinite(n) ? Math.round(n * 10) / 10 : 0;
 }
 
 function billedOvertimeHours(record) {
+  if (employeeSkipsOt(recordEmployee(record))) return 0;
   return Math.max(0, Math.round((overtimeHours(record) + otAdjustHours(record)) * 10) / 10);
 }
 
@@ -901,6 +1005,7 @@ function applyWorkRules(rec, opts = {}) {
   } else if (!["leave", "off", "absent"].includes(rec.status)) {
     rec.status = deriveStatus(rec.shift, rec.clockIn, rec.status || "present", rec.employeeId);
   }
+  if (employeeSkipsOt(emp)) rec.otAdjust = 0;
   rec.otAdjust = otAdjustHours(rec);
   rec.overtimeHours = billedOvertimeHours(rec);
   return rec;
@@ -1692,8 +1797,8 @@ function renderAttendance() {
         <h1>Attendance</h1>
         <p class="lede">${
           ui.attView === "month"
-            ? `Monthly register · ${esc(periodLabel(ui.attPeriod))}. Morning/afternoon rotate by punch: 10:00 AM start is morning, 2:00 PM start is afternoon. Late after that start. OT is hours over 9, only until 11:00 PM.`
-            : "Daily roster. Morning/afternoon rotate by punch time. Late after 10:00 AM or 2:00 PM for the shift they actually worked. OT after 9 hours, not after 11:00 PM."
+            ? `Monthly register · ${esc(periodLabel(ui.attPeriod))}. Morning/afternoon rotate by punch: 10:00 AM start is morning, 2:00 PM start is afternoon. Late after that start. OT is hours over 9, only until 11:00 PM. Break shift: a 3:00–7:00 PM out means no OT after 3:00 PM unless call-in fills that gap for a straight 10:00 AM–11:00 PM day.`
+            : "Daily roster. Morning/afternoon rotate by punch time. Late after 10:00 AM or 2:00 PM for the shift they actually worked. OT after 9 hours, not after 11:00 PM. Break-shift midday out (3:00–7:00 PM) is not OT after 3:00 PM."
         }</p>
       </div>
       <button class="btn" data-action="add-attendance">Add attendance</button>
@@ -1713,7 +1818,7 @@ function attendanceForm(rec, preset = {}) {
   const spec = SHIFTS[shift];
   return `
     <h2>${rec ? "Edit attendance" : "Add attendance"}</h2>
-    <p class="lede">Punch the times they actually worked. Morning and afternoon can swap: 10:00–19:00 or 14:00–23:00. Break shift is two sessions plus optional call-in OT. Hours over 9 until 11:00 PM are OT; time after 11:00 PM is not OT.</p>
+    <p class="lede">Punch the times they actually worked. Morning and afternoon can swap: 10:00–19:00 or 14:00–23:00. Break shift is two sessions plus optional call-in OT. If first out is between 3:00 PM and 7:00 PM, time after 3:00 PM is not OT unless call-in OT covers 3:00–7:00 PM for a straight 10:00 AM–11:00 PM day (4h OT). Time after 11:00 PM is not OT.</p>
     <form data-form="save-attendance" data-id="${esc(rec?.id || "")}">
       <div class="form-grid">
         <label class="field"><span>Staff</span>
@@ -1748,7 +1853,7 @@ function attendanceForm(rec, preset = {}) {
         <label class="field"><span>Payable OT</span><input value="${esc(formatHours(billedOvertimeHours(rec || {})))}" disabled></label>
         <label class="field wide"><span>Note</span><input name="note" value="${esc(rec?.note || "")}"></label>
       </div>
-      <p class="hint">Payable OT = hours over 9 until 11:00 PM, plus owner adjust. Use a minus to remove OT hours.</p>
+      <p class="hint">Payable OT = hours over 9 until 11:00 PM, plus owner adjust, except break-shift days with a 3:00–7:00 PM out (no OT after 3:00 PM unless the gap is filled). Use a minus to remove OT hours.</p>
       <div class="dialog-actions">
         ${rec ? `<button type="button" class="btn ghost" data-action="delete-attendance" data-id="${esc(rec.id)}">Delete</button>` : ""}
         <button type="button" class="btn ghost" data-action="close-modal">Cancel</button>
@@ -2144,13 +2249,21 @@ function renderPayroll() {
     <div class="page-head">
       <div>
         <h1>Payroll</h1>
-        <p class="lede">Owner-only. Amounts in INR. Basic is the monthly salary on the employee file. A day under 9 hours is paid pro rata by the hour. Up to 4 weekly offs a month are paid, including 4 days in a row. Unused weekly offs are paid extra (that day’s base pay). Any further leave that month is unpaid. Hours over 9 until 11:00 PM are OT.</p>
+        <p class="lede">Owner-only. Amounts in INR. Basic is the monthly salary on the employee file. A day under 9 hours is paid pro rata by the hour. Up to 4 weekly offs a month are paid, including 4 days in a row. Unused weekly offs are paid extra (that day’s base pay). Any further leave that month is unpaid. Hours over 9 until 11:00 PM are OT. Break-shift staff with a punch-out between 3:00 PM and 7:00 PM do not earn OT after 3:00 PM unless call-in OT fills 3:00–7:00 PM for a straight 10:00 AM–11:00 PM day (4h OT).</p>
       </div>
       <div class="row-actions">
+        <button class="${staffPayslipsOpen() ? "btn" : "btn ghost"}" data-action="toggle-staff-payslips">${
+          staffPayslipsOpen() ? "Staff payslips on" : "Staff payslips off"
+        }</button>
         <button class="btn ghost" data-action="adjust-ot">Adjust OT</button>
         <button class="btn" data-action="bank-credit">Bank credit Excel</button>
       </div>
     </div>
+    ${
+      staffPayslipsOpen()
+        ? `<p class="notice">Staff can open My pay and payslips. Turn this off after you have paid them.</p>`
+        : `<p class="notice">Staff cannot see payslips or payroll totals until you turn staff payslips on.</p>`
+    }
     ${
       people.some((e) => !Number(e.baseSalary))
         ? `<p class="notice">Pay is ₹0 because Base salary is not set. Open People, edit each staff member, and enter monthly salary. Paid days below still come from attendance.</p>`
@@ -2165,6 +2278,9 @@ function renderPayroll() {
     <section class="panel">
       <div class="toolbar">
         <input type="month" data-bind="payPeriod" value="${esc(ui.payPeriod)}" />
+        <button class="${staffPayslipsOpen() ? "btn" : "btn ghost"}" type="button" data-action="toggle-staff-payslips">${
+          staffPayslipsOpen() ? "Staff can see payslips" : "Hide staff payslips"
+        }</button>
         <button class="btn ghost" type="button" data-action="adjust-ot">Adjust OT</button>
         <button class="btn ghost" type="button" data-action="bank-credit">Download bank sheet</button>
       </div>
@@ -2199,7 +2315,7 @@ function renderPayroll() {
 }
 
 function renderPayslip(id) {
-  if (!isOwner() && currentUser()?.employeeId !== id) return;
+  if (!isOwner() && (currentUser()?.employeeId !== id || !staffPayslipsOpen())) return;
   const emp = employeeById(id);
   if (!emp) return;
   const pay = computePayroll(emp, ui.payPeriod);
@@ -2372,7 +2488,11 @@ function renderMyDay() {
       <article class="kpi"><span>In / out</span><strong>${esc(formatTimes(rec))}</strong></article>
       <article class="kpi"><span>Hours today</span><strong>${rec ? formatHours(workedHours(rec)) : formatHours(0)}</strong></article>
       <article class="kpi"><span>OT today</span><strong>${rec ? formatHours(billedOvertimeHours(rec)) : formatHours(0)}</strong></article>
-      <article class="kpi"><span>Est. net · ${esc(ui.payPeriod)}</span><strong>${pending ? "—" : formatInr(pay.net)}</strong></article>
+      ${
+        staffPayslipsOpen() && !pending
+          ? `<article class="kpi"><span>Est. net · ${esc(ui.payPeriod)}</span><strong>${formatInr(pay.net)}</strong></article>`
+          : ""
+      }
     </section>
     <div class="grid-2">
       <section class="panel">
@@ -2382,7 +2502,7 @@ function renderMyDay() {
         </div>
         <p class="hint">${
           emp.defaultShift === "break"
-            ? `Your break shift: ${formatClock(breakTimes(emp).in)}–${formatClock(breakTimes(emp).out)} then ${formatClock(breakTimes(emp).in2)}–${formatClock(breakTimes(emp).out2)}. Punch First in/out and Second in/out at your real times. Gap is unpaid unless you use Call-in OT. Hours over 9 are OT.`
+            ? `Your break shift: ${formatClock(breakTimes(emp).in)}–${formatClock(breakTimes(emp).out)} then ${formatClock(breakTimes(emp).in2)}–${formatClock(breakTimes(emp).out2)}. Punch First in/out and Second in/out at your real times. A first out between 3:00 PM and 7:00 PM is not OT after 3:00 PM. Call-in OT 3:00–7:00 PM on a 10:00 AM–11:00 PM day is 4 hours OT.`
             : "Morning and afternoon can rotate. Work 9 hours from 10:00 AM or 2:00 PM. Time beyond 9 hours is OT at the same hourly rate until 11:00 PM. Leave needs owner approval."
         }</p>
       </section>
@@ -2482,6 +2602,19 @@ function renderMyLeave() {
 function renderMyPay() {
   const emp = myEmployee();
   if (!emp) return renderMyDay();
+  if (!staffPayslipsOpen()) {
+    appEl.innerHTML = shell(`
+    <div class="page-head">
+      <div>
+        <h1>My pay</h1>
+        <p class="lede">Payslips open when the owner turns them on at payment time.</p>
+      </div>
+    </div>
+    <section class="panel">
+      <p>Your payslip and payroll total are hidden until the owner enables them for this pay run.</p>
+    </section>`);
+    return;
+  }
   const pay = computePayroll(emp, ui.payPeriod);
   const locked = emp.status === "pending" || !emp.baseSalary;
   appEl.innerHTML = shell(`
@@ -2591,6 +2724,7 @@ function upsertEmployee(id, data) {
     bankAccount: data.bankAccount,
     bankIfsc: String(data.bankIfsc || "").toUpperCase().replace(/[^A-Z0-9]/g, ""),
     bankHolder: data.bankHolder || data.name,
+    skipOt: Boolean(prev?.skipOt) || /diksha/i.test(data.name || ""),
   };
   if (id) state.employees = state.employees.map((e) => (e.id === id ? { ...prev, ...record, id } : e));
   else state.employees.push(record);
@@ -2829,6 +2963,17 @@ document.addEventListener("click", (event) => {
     render();
     return;
   }
+  if (action === "toggle-staff-payslips") {
+    if (!isOwner()) return;
+    state.staffPayslipsOpen = !staffPayslipsOpen();
+    persist();
+    render();
+    showSaveNotice(
+      state.staffPayslipsOpen ? "Staff can now open payslips." : "Staff payslips are hidden.",
+      false
+    );
+    return;
+  }
   if (action === "adjust-ot") {
     if (!isOwner()) return;
     openAdjustOtModal();
@@ -2840,6 +2985,7 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (action === "payslip") {
+    if (!isOwner() && !staffPayslipsOpen()) return;
     renderPayslip(id);
     return;
   }
