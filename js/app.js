@@ -919,14 +919,14 @@ function otSpanMinutes(start, end) {
 }
 
 function workedHours(record) {
-  if (!["present", "late"].includes(record.status)) return 0;
+  if (!record || !["present", "late"].includes(record.status) || isOpenPunch(record)) return 0;
   let mins = 0;
   for (const [start, end] of workSegments(record)) mins += spanMinutes(start, end);
   return Math.max(0, Math.round((mins / 60) * 10) / 10);
 }
 
 function otWorkedHours(record) {
-  if (!["present", "late"].includes(record.status)) return 0;
+  if (!record || !["present", "late"].includes(record.status) || isOpenPunch(record)) return 0;
   let mins = 0;
   for (const [start, end] of workSegments(record)) mins += otSpanMinutes(start, end);
   return Math.max(0, Math.round((mins / 60) * 10) / 10);
@@ -935,7 +935,7 @@ function otWorkedHours(record) {
 function overtimeHours(record) {
   const emp = recordEmployee(record);
   if (employeeSkipsOt(emp)) return 0;
-  if (!record || !["present", "late"].includes(record.status)) return 0;
+  if (!record || !["present", "late"].includes(record.status) || isOpenPunch(record)) return 0;
   if (isBreakRecord(record, emp) && hasMiddayBreakOut(record) && !afternoonGapFilled(record)) {
     const three = timeToMinutes(BREAK_OT_AFTER);
     let mins = 0;
@@ -959,7 +959,7 @@ function otAdjustHours(record) {
 }
 
 function billedOvertimeHours(record) {
-  if (employeeSkipsOt(recordEmployee(record))) return 0;
+  if (employeeSkipsOt(recordEmployee(record)) || isOpenPunch(record)) return 0;
   return Math.max(0, Math.round((overtimeHours(record) + otAdjustHours(record)) * 10) / 10);
 }
 
@@ -968,15 +968,59 @@ function isAfterMidnightPunch(time = nowTime()) {
   return mins != null && mins < 6 * 60;
 }
 
+function unmatchedSession(clockIn, clockOut) {
+  return Boolean((clockIn && !clockOut) || (clockOut && !clockIn));
+}
+
 function recordNeedsClockOut(rec) {
   if (!rec) return false;
-  if (rec.shift === "break") {
-    if (rec.clockIn && !rec.clockOut) return true;
-    if (rec.clockIn3 && !rec.clockOut3) return true;
-    if (rec.clockIn2 && !rec.clockOut2) return true;
-    return false;
+  if (rec.clockIn && !rec.clockOut) return true;
+  if (rec.clockIn3 && !rec.clockOut3) return true;
+  if (rec.clockIn2 && !rec.clockOut2) return true;
+  return false;
+}
+
+function recordNeedsClockIn(rec) {
+  if (!rec) return false;
+  if (rec.clockOut && !rec.clockIn) return true;
+  if (rec.clockOut3 && !rec.clockIn3) return true;
+  if (rec.clockOut2 && !rec.clockIn2) return true;
+  return false;
+}
+
+function isOpenPunch(rec) {
+  if (!rec || !["present", "late"].includes(rec.status)) return false;
+  if (recordNeedsClockOut(rec) || recordNeedsClockIn(rec)) return true;
+  if (unmatchedSession(rec.clockIn, rec.clockOut) || unmatchedSession(rec.clockIn3, rec.clockOut3) || unmatchedSession(rec.clockIn2, rec.clockOut2)) {
+    return true;
   }
-  return Boolean(rec.clockIn && !rec.clockOut);
+  const emp = recordEmployee(rec);
+  if (!isBreakRecord(rec, emp)) return false;
+  if (!rec.clockIn && !rec.clockIn2 && !rec.clockIn3 && !rec.clockOut && !rec.clockOut2 && !rec.clockOut3) return false;
+  if (rec.clockIn2 && rec.clockOut2) return false;
+  if (rec.date === todayISO() && rec.clockIn && rec.clockOut && !rec.clockIn2 && !rec.clockOut2) {
+    const eveningIn = breakTimes(emp).in2 || SHIFTS.break.in2;
+    if (nowTime() < eveningIn) return false;
+  }
+  return true;
+}
+
+function openPunchLabel(rec) {
+  const needIn = recordNeedsClockIn(rec);
+  const needOut = recordNeedsClockOut(rec);
+  if (needIn && !needOut) return "no in";
+  if (needOut && !needIn) return "no out";
+  return "check punches";
+}
+
+function attendanceTone(rec) {
+  return isOpenPunch(rec) ? "open" : rec.status;
+}
+
+function statusBadge(rec) {
+  if (!rec) return `<span class="badge">not marked</span>`;
+  if (isOpenPunch(rec)) return `<span class="badge open">${esc(openPunchLabel(rec))}</span>`;
+  return badge(rec.status);
 }
 
 function canRotateShift(emp, rec) {
@@ -1055,17 +1099,19 @@ function computePayroll(emp, period) {
   const monthDays = new Date(year, month, 0).getDate();
   const rollStart = emp.hireDate && emp.hireDate > start ? emp.hireDate : start;
   const onRollDays = rollStart <= end ? dateRange(rollStart, end).length : 0;
-  const present = rows.filter((r) => ["present", "late"].includes(r.status)).length;
+  const open = rows.filter((r) => isOpenPunch(r)).length;
+  const counted = rows.filter((r) => ["present", "late"].includes(r.status) && !isOpenPunch(r));
+  const present = counted.length;
   const absent = rows.filter((r) => r.status === "absent").length;
-  const late = rows.filter((r) => r.status === "late").length;
+  const late = counted.filter((r) => r.status === "late").length;
   const leave = rows.filter((r) => r.status === "leave").length;
   const weeklyOff = rows.filter((r) => r.status === "off").length;
   const paid = present + leave + weeklyOff;
-  const payableDays = Math.max(0, onRollDays - absent);
+  const payableDays = Math.max(0, onRollDays - absent - open);
   const autoOtHours = rows.reduce((s, r) => s + overtimeHours(r), 0);
-  const otAdjustTotal = rows.reduce((s, r) => s + otAdjustHours(r), 0);
+  const otAdjustTotal = rows.reduce((s, r) => s + (isOpenPunch(r) ? 0 : otAdjustHours(r)), 0);
   const otHours = rows.reduce((s, r) => s + billedOvertimeHours(r), 0);
-  const eveningRows = rows.filter((r) => r.shift === "evening" && ["present", "late"].includes(r.status));
+  const eveningRows = counted.filter((r) => r.shift === "evening");
   const eveningHours = eveningRows.reduce((s, r) => s + workedHours(r), 0);
   const daily = monthDays ? emp.baseSalary / monthDays : 0;
   const hourly = daily / STANDARD_HOURS;
@@ -1074,7 +1120,7 @@ function computePayroll(emp, period) {
   const unusedWeeklyOffs = Math.max(0, weeklyOffEntitled - weeklyOffTaken);
   const weeklyOffWorkPay = unusedWeeklyOffs * daily;
   const shortHours = rows.reduce((s, r) => {
-    if (!["present", "late"].includes(r.status) || !workSegments(r).length) return s;
+    if (!["present", "late"].includes(r.status) || isOpenPunch(r) || !workSegments(r).length) return s;
     return s + Math.max(0, STANDARD_HOURS - workedHours(r));
   }, 0);
   const shortPay = shortHours * hourly;
@@ -1096,6 +1142,7 @@ function computePayroll(emp, period) {
     absent,
     late,
     leave,
+    open,
     weeklyOff: weeklyOffTaken,
     weeklyOffEntitled,
     unusedWeeklyOffs,
@@ -1295,7 +1342,7 @@ function renderDashboard() {
                         const e = employeeById(r.employeeId);
                         if (!e) return "";
                         return `<tr class="clickable" data-action="open-employee" data-id="${esc(e.id)}">
-                          <td>${esc(e.name)}</td><td>${esc(e.store)}</td><td>${badge(r.status)}</td>
+                          <td>${esc(e.name)}</td><td>${esc(e.store)}</td><td>${statusBadge(r)}</td>
                         </tr>`;
                       })
                       .join("")
@@ -1560,7 +1607,7 @@ function renderEmployeeDetail(id) {
                       (r) => `<tr>
                         <td>${esc(r.date)}</td><td>${esc(SHIFTS[r.shift]?.label || r.shift)}</td>
                         <td>${esc(formatTimes(r))}</td>
-                        <td>${formatHours(billedOvertimeHours(r))}</td><td>${badge(r.status)}</td>
+                        <td>${isOpenPunch(r) ? "—" : formatHours(billedOvertimeHours(r))}</td><td>${statusBadge(r)}</td>
                         <td><button class="btn small ghost" data-action="edit-attendance" data-id="${esc(r.id)}">Edit</button></td>
                       </tr>`
                     )
@@ -1687,7 +1734,7 @@ function renderMonthAttendance(people) {
   const days = Array.from({ length: last }, (_, i) => i + 1);
   const staff = people.filter((emp) => ui.attPerson === "all" || emp.id === ui.attPerson);
   return `
-    <p class="hint month-legend">P present · L late · LV leave · A absent · OFF off · tap a day to add or edit</p>
+    <p class="hint month-legend">P present · L late · LV leave · A absent · OFF off · ? missing in or out (yellow, unpaid) · tap a day to add or edit</p>
     <div class="table-wrap">
       <table class="month-grid">
         <thead>
@@ -1722,8 +1769,13 @@ function renderMonthAttendance(people) {
                           const date = dateInPeriod(period, d);
                           const rec = recs.find((a) => a.date === date);
                           if (rec) {
-                            return `<td class="cal ${esc(rec.status)}">
-                              <button type="button" class="cal-cell ${esc(rec.status)}" data-action="edit-attendance" data-id="${esc(rec.id)}" title="${esc(emp.name)} · ${esc(date)} · ${esc(rec.status)}${billedOvertimeHours(rec) ? ` · OT ${formatHours(billedOvertimeHours(rec))}` : ""}">${statusMark(rec.status)}</button>
+                            const tone = attendanceTone(rec);
+                            const mark = isOpenPunch(rec) ? "?" : statusMark(rec.status);
+                            const title = isOpenPunch(rec)
+                              ? `${emp.name} · ${date} · incomplete punch (${openPunchLabel(rec)})`
+                              : `${emp.name} · ${date} · ${rec.status}${billedOvertimeHours(rec) ? ` · OT ${formatHours(billedOvertimeHours(rec))}` : ""}`;
+                            return `<td class="cal ${esc(tone)}">
+                              <button type="button" class="cal-cell ${esc(tone)}" data-action="edit-attendance" data-id="${esc(rec.id)}" title="${esc(title)}">${mark}</button>
                             </td>`;
                           }
                           return `<td class="cal">
@@ -1764,9 +1816,9 @@ function renderDayAttendance(people) {
                   <td>${esc(emp.name)}<div class="muted">${esc(emp.code)}</div></td>
                   <td>${esc(rec ? SHIFTS[rec.shift]?.label || rec.shift : "—")}</td>
                   <td>${esc(formatTimes(rec))}</td>
-                  <td>${rec ? formatHours(workedHours(rec)) : "—"}</td>
-                  <td>${rec ? formatHours(billedOvertimeHours(rec)) : "—"}</td>
-                  <td>${rec ? badge(rec.status) : `<span class="badge">not marked</span>`}</td>
+                  <td>${!rec || isOpenPunch(rec) ? "—" : formatHours(workedHours(rec))}</td>
+                  <td>${!rec || isOpenPunch(rec) ? "—" : formatHours(billedOvertimeHours(rec))}</td>
+                  <td>${statusBadge(rec)}</td>
                   <td>
                     <div class="row-actions">
                       ${
@@ -1815,10 +1867,9 @@ function attendanceForm(rec, preset = {}) {
   const emp = employeeById(employeeId);
   const date = rec?.date || preset.date || ui.attDate || todayISO();
   const shift = rec?.shift || emp?.defaultShift || "morning";
-  const spec = SHIFTS[shift];
   return `
     <h2>${rec ? "Edit attendance" : "Add attendance"}</h2>
-    <p class="lede">Punch the times they actually worked. Morning and afternoon can swap: 10:00–19:00 or 14:00–23:00. Break shift is two sessions plus optional call-in OT. If first out is between 3:00 PM and 7:00 PM, time after 3:00 PM is not OT unless call-in OT covers 3:00–7:00 PM for a straight 10:00 AM–11:00 PM day (4h OT). Time after 11:00 PM is not OT.</p>
+    <p class="lede">Punch the times they actually worked. Times stay empty until someone clocks. Morning and afternoon can swap: 10:00–19:00 or 14:00–23:00. Break shift is two sessions plus optional call-in OT — in and out stay empty until punched. A missing clock-in or clock-out (including the evening session on break shift) is unpaid and yellow. If first out is between 3:00 PM and 7:00 PM, time after 3:00 PM is not OT unless call-in OT covers 3:00–7:00 PM for a straight 10:00 AM–11:00 PM day (4h OT). Time after 11:00 PM is not OT.</p>
     <form data-form="save-attendance" data-id="${esc(rec?.id || "")}">
       <div class="form-grid">
         <label class="field"><span>Staff</span>
@@ -1842,18 +1893,22 @@ function attendanceForm(rec, preset = {}) {
             (s) => `<option value="${s}" ${ (rec?.status || "present") === s ? "selected" : ""}>${s}</option>`
           ).join("")}</select>
         </label>
-        <label class="field"><span>First in</span><input name="clockIn" type="time" value="${esc(rec?.clockIn || (shift === "break" ? breakTimes(emp).in : spec?.in) || "")}"></label>
-        <label class="field"><span>First out</span><input name="clockOut" type="time" value="${esc(rec?.clockOut || (shift === "break" ? breakTimes(emp).out : spec?.out) || "")}"></label>
+        <label class="field"><span>First in</span><input name="clockIn" type="time" value="${esc(rec?.clockIn || "")}"></label>
+        <label class="field"><span>First out</span><input name="clockOut" type="time" value="${esc(rec?.clockOut || "")}"></label>
         <label class="field"><span>Call-in OT in</span><input name="clockIn3" type="time" value="${esc(rec?.clockIn3 || "")}"></label>
         <label class="field"><span>Call-in OT out</span><input name="clockOut3" type="time" value="${esc(rec?.clockOut3 || "")}"></label>
-        <label class="field"><span>Second in</span><input name="clockIn2" type="time" value="${esc(rec?.clockIn2 || (shift === "break" ? breakTimes(emp).in2 : "") || "")}"></label>
-        <label class="field"><span>Second out</span><input name="clockOut2" type="time" value="${esc(rec?.clockOut2 || (shift === "break" ? breakTimes(emp).out2 : "") || "")}"></label>
+        <label class="field"><span>Second in</span><input name="clockIn2" type="time" value="${esc(rec?.clockIn2 || "")}"></label>
+        <label class="field"><span>Second out</span><input name="clockOut2" type="time" value="${esc(rec?.clockOut2 || "")}"></label>
         <label class="field"><span>Auto OT</span><input value="${esc(formatHours(overtimeHours(rec || {})))}" disabled></label>
         <label class="field"><span>Owner OT adjust (hours)</span><input name="otAdjust" type="number" step="0.1" value="${esc(otAdjustHours(rec || {}))}"></label>
         <label class="field"><span>Payable OT</span><input value="${esc(formatHours(billedOvertimeHours(rec || {})))}" disabled></label>
         <label class="field wide"><span>Note</span><input name="note" value="${esc(rec?.note || "")}"></label>
       </div>
-      <p class="hint">Payable OT = hours over 9 until 11:00 PM, plus owner adjust, except break-shift days with a 3:00–7:00 PM out (no OT after 3:00 PM unless the gap is filled). Use a minus to remove OT hours.</p>
+      <p class="hint">${
+        rec && isOpenPunch(rec)
+          ? "Incomplete punch: missing clock-in, clock-out, or a break-shift evening session. Hours, OT, and pay stay 0 until both sides of the punch are entered. The day is marked yellow on the register."
+          : "Clock in and out stay empty until someone punches, including break-shift first and second sessions. A missing clock-in or clock-out is unpaid and shows yellow for the owner. Payable OT = hours over 9 until 11:00 PM, plus owner adjust, except break-shift days with a 3:00–7:00 PM out (no OT after 3:00 PM unless the gap is filled)."
+      }</p>
       <div class="dialog-actions">
         ${rec ? `<button type="button" class="btn ghost" data-action="delete-attendance" data-id="${esc(rec.id)}">Delete</button>` : ""}
         <button type="button" class="btn ghost" data-action="close-modal">Cancel</button>
@@ -2336,6 +2391,7 @@ function renderPayslip(id) {
         <div><span>Monthly base (as set)</span><strong>${formatInr(pay.monthlyBase)}</strong></div>
         <div><span>Paid days (present + late + weekly offs)</span><strong>${pay.paid}</strong></div>
         <div><span>Present / late / unpaid absent</span><strong>${pay.present} / ${pay.late} / ${pay.absent}</strong></div>
+        <div><span>Incomplete punches (missing in or out, unpaid)</span><strong>${pay.open}</strong></div>
         <div><span>Paid leave</span><strong>${pay.leave}</strong></div>
         <div><span>Weekly offs taken (entitled ${pay.weeklyOffEntitled})</span><strong>${pay.weeklyOff}</strong></div>
         <div><span>Unused weekly offs paid extra (${pay.unusedWeeklyOffs} × ${formatInr(pay.dailyRate)})</span><strong>${formatInr(pay.weeklyOffWorkPay)}</strong></div>
@@ -2484,10 +2540,10 @@ function renderMyDay() {
         : ""
     }
     <section class="kpis">
-      <article class="kpi"><span>Today</span><strong>${rec ? badge(rec.status) : `<span class="badge">not marked</span>`}</strong></article>
+      <article class="kpi"><span>Today</span><strong>${statusBadge(rec)}</strong></article>
       <article class="kpi"><span>In / out</span><strong>${esc(formatTimes(rec))}</strong></article>
-      <article class="kpi"><span>Hours today</span><strong>${rec ? formatHours(workedHours(rec)) : formatHours(0)}</strong></article>
-      <article class="kpi"><span>OT today</span><strong>${rec ? formatHours(billedOvertimeHours(rec)) : formatHours(0)}</strong></article>
+      <article class="kpi"><span>Hours today</span><strong>${!rec || isOpenPunch(rec) ? "—" : formatHours(workedHours(rec))}</strong></article>
+      <article class="kpi"><span>OT today</span><strong>${!rec || isOpenPunch(rec) ? "—" : formatHours(billedOvertimeHours(rec))}</strong></article>
       ${
         staffPayslipsOpen() && !pending
           ? `<article class="kpi"><span>Est. net · ${esc(ui.payPeriod)}</span><strong>${formatInr(pay.net)}</strong></article>`
@@ -2502,7 +2558,7 @@ function renderMyDay() {
         </div>
         <p class="hint">${
           emp.defaultShift === "break"
-            ? `Your break shift: ${formatClock(breakTimes(emp).in)}–${formatClock(breakTimes(emp).out)} then ${formatClock(breakTimes(emp).in2)}–${formatClock(breakTimes(emp).out2)}. Punch First in/out and Second in/out at your real times. A first out between 3:00 PM and 7:00 PM is not OT after 3:00 PM. Call-in OT 3:00–7:00 PM on a 10:00 AM–11:00 PM day is 4 hours OT.`
+            ? `Your break shift: ${formatClock(breakTimes(emp).in)}–${formatClock(breakTimes(emp).out)} then ${formatClock(breakTimes(emp).in2)}–${formatClock(breakTimes(emp).out2)}. Punch First in/out and Second in/out at your real times — times are not filled in for you. If you miss an in or an out, the day stays unpaid until the owner checks it. A first out between 3:00 PM and 7:00 PM is not OT after 3:00 PM. Call-in OT 3:00–7:00 PM on a 10:00 AM–11:00 PM day is 4 hours OT.`
             : "Morning and afternoon can rotate. Work 9 hours from 10:00 AM or 2:00 PM. Time beyond 9 hours is OT at the same hourly rate until 11:00 PM. Leave needs owner approval."
         }</p>
       </section>
@@ -2545,9 +2601,9 @@ function renderMyAttendance() {
                         <td>${esc(r.date)}</td>
                         <td>${esc(SHIFTS[r.shift]?.label || r.shift)}</td>
                         <td>${esc(formatTimes(r))}</td>
-                        <td>${formatHours(workedHours(r))}</td>
-                        <td>${formatHours(billedOvertimeHours(r))}</td>
-                        <td>${badge(r.status)}</td>
+                        <td>${isOpenPunch(r) ? "—" : formatHours(workedHours(r))}</td>
+                        <td>${isOpenPunch(r) ? "—" : formatHours(billedOvertimeHours(r))}</td>
+                        <td>${statusBadge(r)}</td>
                       </tr>`
                     )
                     .join("")
@@ -2933,7 +2989,6 @@ document.addEventListener("click", (event) => {
       rec.clockIn = t;
     } else {
       rec.clockOut = t;
-      if (!rec.clockIn) rec.clockIn = SHIFTS[rec.shift]?.in || t;
     }
     applyWorkRules(rec, { fromClock: true });
     persistNow()

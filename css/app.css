@@ -571,6 +571,12 @@ td.cal.late {
   color: var(--late);
 }
 
+.cal-cell.open,
+td.cal.open {
+  background: #fff3c4;
+  color: #8a6d00;
+}
+
 .cal-cell.absent,
 td.cal.absent {
   background: #fbf1f1;
@@ -644,6 +650,12 @@ tr.clickable:hover {
   color: var(--late);
   border-color: #e4d2b3;
   background: #fbf6ee;
+}
+
+.badge.open {
+  color: #8a6d00;
+  border-color: #e6d48a;
+  background: #fff8d6;
 }
 
 .badge.absent,
