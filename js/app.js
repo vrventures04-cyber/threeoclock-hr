@@ -258,9 +258,45 @@ function weeklyOffEntitledInMonth(emp, period) {
   return Math.max(0, Math.round(WEEKLY_OFFS_PER_MONTH * (onRollDays / monthDays)));
 }
 
+function isPlaceholderPunch(rec, emp) {
+  if (!rec) return true;
+  const shift = rec.shift || emp?.defaultShift || "morning";
+  const extra = rec.clockIn3 || rec.clockOut3;
+  if (extra) return false;
+  if (shift === "break") {
+    const t = breakTimes(emp);
+    return (
+      rec.clockIn === t.in &&
+      rec.clockOut === t.out &&
+      rec.clockIn2 === t.in2 &&
+      rec.clockOut2 === t.out2
+    );
+  }
+  const spec = SHIFTS[shift];
+  if (!spec) return false;
+  return rec.clockIn === spec.in && rec.clockOut === spec.out && !rec.clockIn2 && !rec.clockOut2;
+}
+
+function stripPlaceholderOffPunches(rec, emp) {
+  if (!rec || !["off", "leave", "absent"].includes(rec.status)) return rec;
+  if (!isPlaceholderPunch(rec, emp)) return rec;
+  rec.clockIn = "";
+  rec.clockOut = "";
+  rec.clockIn2 = "";
+  rec.clockOut2 = "";
+  rec.clockIn3 = "";
+  rec.clockOut3 = "";
+  rec.overtimeHours = 0;
+  return rec;
+}
+
 function attendanceWasWorked(rec) {
   if (!rec) return false;
   if (["present", "late"].includes(rec.status)) return true;
+  if (["off", "leave", "absent"].includes(rec.status)) {
+    if (!workSegments(rec).length || isPlaceholderPunch(rec, recordEmployee(rec))) return false;
+    return true;
+  }
   return workSegments(rec).length > 0;
 }
 
@@ -535,6 +571,7 @@ function applyPayRulesToAttendance(data) {
       rec.status = rec.clockIn > limit ? "late" : "present";
     }
     if (employeeSkipsOt(emp)) rec.otAdjust = 0;
+    stripPlaceholderOffPunches(rec, emp);
     rec.otAdjust = otAdjustHours(rec);
     rec.overtimeHours = billedOvertimeHours(rec);
   }
@@ -1052,6 +1089,7 @@ function applyWorkRules(rec, opts = {}) {
     rec.status = deriveStatus(rec.shift, rec.clockIn, rec.status || "present", rec.employeeId);
   }
   if (employeeSkipsOt(emp)) rec.otAdjust = 0;
+  stripPlaceholderOffPunches(rec, emp);
   rec.otAdjust = otAdjustHours(rec);
   rec.overtimeHours = billedOvertimeHours(rec);
   return rec;
